@@ -12,12 +12,18 @@ const database = new DatabaseSync(path.join(__dirname, "computer-hub.db"));
 const adminEmail = String(process.env.ADMIN_EMAIL || "yash990123@gmail.com").trim().toLowerCase();
 const appUrl = String(process.env.APP_URL || `http://localhost:${port}`).replace(/\/$/, "");
 const accountMigrationSecret = String(process.env.ACCOUNT_MIGRATION_SECRET || "");
+const brevoApiKey = String(process.env.BREVO_API_KEY || "").trim();
+const brevoFromEmail = String(process.env.BREVO_FROM_EMAIL || process.env.SMTP_USER || "").trim();
+const brevoFromName = String(process.env.BREVO_FROM_NAME || "RK ENTERPRISES").trim();
 const smtpTransport = process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
   ? nodemailer.createTransport({
       host: process.env.SMTP_HOST,
       port: Number(process.env.SMTP_PORT || 587),
       secure: String(process.env.SMTP_SECURE || "").toLowerCase() === "true",
-      auth: { user: process.env.SMTP_USER, pass: String(process.env.SMTP_PASS).replace(/\s/g, "") }
+      auth: { user: process.env.SMTP_USER, pass: String(process.env.SMTP_PASS).replace(/\s/g, "") },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
     })
   : null;
 const mailFrom = process.env.SMTP_FROM || process.env.SMTP_USER || "no-reply@rk-enterprises.local";
@@ -249,14 +255,37 @@ function ensureAdminAccount() {
 ensureAdminAccount();
 
 async function sendPasswordResetEmail(email, rawToken) {
-  if (!smtpTransport) throw new Error("SMTP email delivery is not configured.");
   const resetUrl = `${appUrl}/reset-password.html?token=${encodeURIComponent(rawToken)}`;
+  const text = `We received a request to reset your RK ENTERPRISES password.\n\nOpen this link within 30 minutes:\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`;
+  const html = `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#17201f"><h2>Reset your RK ENTERPRISES password</h2><p>We received a request to reset your password.</p><p><a href="${resetUrl}" style="display:inline-block;padding:12px 18px;background:#88decc;color:#03080b;text-decoration:none;border-radius:6px">Reset password</a></p><p>This link expires in 30 minutes and can be used once. If you did not request this, you can ignore this email.</p></div>`;
+  if (brevoApiKey) {
+    if (!brevoFromEmail) throw new Error("BREVO_FROM_EMAIL is required when Brevo delivery is enabled.");
+    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "accept": "application/json",
+        "api-key": brevoApiKey,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        sender: { name: brevoFromName, email: brevoFromEmail },
+        to: [{ email }],
+        subject: "Reset your RK ENTERPRISES password",
+        textContent: text,
+        htmlContent: html
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error(`Brevo email API returned HTTP ${response.status}.`);
+    return response.json();
+  }
+  if (!smtpTransport) throw new Error("Configure BREVO_API_KEY or SMTP email delivery.");
   return smtpTransport.sendMail({
     from: mailFrom,
     to: email,
     subject: "Reset your RK ENTERPRISES password",
-    text: `We received a request to reset your RK ENTERPRISES password.\n\nOpen this link within 30 minutes:\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-    html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#17201f"><h2>Reset your RK ENTERPRISES password</h2><p>We received a request to reset your password.</p><p><a href="${resetUrl}" style="display:inline-block;padding:12px 18px;background:#88decc;color:#03080b;text-decoration:none;border-radius:6px">Reset password</a></p><p>This link expires in 30 minutes and can be used once. If you did not request this, you can ignore this email.</p></div>`
+    text,
+    html
   });
 }
 
